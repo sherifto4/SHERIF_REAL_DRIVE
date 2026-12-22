@@ -5,7 +5,7 @@ This branch adds `DriveTestBootstrap.cs`. When a Unity scene enters Play mode, i
 ## Try it
 1. Open the project in Unity 6.0.32f1 or a compatible Unity 6 release.
 2. Let Package Manager resolve packages.
-3. Create and save an empty scene as `Assets/Scenes/Main.unity` (or open any scene).
+3. Use the Unity menu `SHERIF REAL DRIVE > Create Main Test Scene`. This creates `Assets/Scenes/Main.unity` and adds it to Build Settings.
 4. Press Play. The bootstrap creates the test environment automatically.
 5. On desktop: W/Up accelerates, S/Down brakes, A/D or arrows steer, Space handbrake. On a touch device use the on-screen controls.
 6. Stop Play mode to remove the generated test objects.
