@@ -75,19 +75,23 @@ public sealed class DriveTestBootstrap : MonoBehaviour
         var shell = CreateCube("Body Shell", car.transform.position + new Vector3(0,.08f,0),
             new Vector3(1.82f,.55f,4.15f), bodyMat);
         shell.transform.SetParent(car.transform, true);
+        Object.Destroy(shell.GetComponent<Collider>());
         var cabin = CreateCube("Cabin", car.transform.position + new Vector3(0,.52f,-.12f),
             new Vector3(1.48f,.62f,1.95f), glassMat);
         cabin.transform.SetParent(car.transform, true);
+        Object.Destroy(cabin.GetComponent<Collider>());
         var hood = CreateCube("Bonnet", car.transform.position + new Vector3(0,.31f,1.25f),
             new Vector3(1.7f,.12f,1.1f), bodyMat);
         hood.transform.SetParent(car.transform, true);
+        Object.Destroy(hood.GetComponent<Collider>());
         var roof = CreateCube("Roof", car.transform.position + new Vector3(0,.88f,-.12f),
             new Vector3(1.38f,.12f,1.25f), bodyMat);
         roof.transform.SetParent(car.transform, true);
+        Object.Destroy(roof.GetComponent<Collider>());
         for (int side=-1; side<=1; side+=2)
         {
             var lamp=CreateCube("Headlamp", car.transform.position+new Vector3(side*.58f,.13f,2.09f),
-                new Vector3(.42f,.12f,.035f),lampMat); lamp.transform.SetParent(car.transform,true);
+                new Vector3(.42f,.12f,.035f),lampMat); lamp.transform.SetParent(car.transform,true); Object.Destroy(lamp.GetComponent<Collider>());
         }
 
         var controller = car.AddComponent<VehicleController>();
