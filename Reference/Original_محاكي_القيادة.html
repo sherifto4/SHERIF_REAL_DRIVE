@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:search" content="لعبة قيادة سيارة ثلاثية الأبعاد بعالم مفتوح وتلال ومباني، مع عداد سرعة وترس ومحرك بواجهة عربية. يقود اللاعب السيارة بالأسهم أو WASD ويغيّر الليل والنهار ويستخدم فرامل اليد. تبدو كمحاكي قيادة مبسط يعمل على الجوال والكمبيوتر.">
+<title>محاكي القيادة</title>
+<style>
+  :root { box-sizing: border-box; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; font-family: Tahoma, "Segoe UI", Arial, sans-serif; color: #fff; user-select: none; }
+  canvas { display: block; position: fixed; inset: 0; }
+  .panel { position: fixed; background: rgba(10,12,18,0.72); border: 1px solid rgba(255,255,255,0.12); border-radius: 14px; backdrop-filter: blur(6px); }
+  #dash { bottom: 16px; left: 16px; padding: 14px 18px; display: flex; align-items: flex-end; gap: 18px; min-width: 260px; }
+  #speed { font-size: 56px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+  #unit { font-size: 14px; opacity: .7; margin-inline-start: 6px; }
+  #gear { font-size: 40px; font-weight: 700; color: #ffb703; min-width: 36px; text-align: center; }
+  .label { font-size: 12px; opacity: .65; margin-bottom: 4px; }
+  #rpmBar { width: 180px; height: 10px; background: rgba(255,255,255,0.12); border-radius: 6px; overflow: hidden; }
+  #rpmFill { height: 100%; width: 0%; background: linear-gradient(90deg, #2ec4b6, #ffb703, #e63946); transition: width .08s linear; }
+  #help { top: 16px; right: 16px; padding: 12px 14px; font-size: 13px; line-height: 1.9; max-width: 270px; }
+  #help b { color: #ffb703; }
+  #speedLimit { top: 16px; left: 16px; padding: 10px 14px; font-size: 13px; }
+  @media (max-width: 560px) {
+    #help { display: none; }
+    #speed { font-size: 44px; }
+    #rpmBar { width: 130px; }
+  }
+</style>
+</head>
+<body>
+
+<div id="dash" class="panel">
+  <div>
+    <div class="label">السرعة</div>
+    <div><span id="speed">0</span><span id="unit">كم/س</span></div>
+  </div>
+  <div>
+    <div class="label">الترس</div>
+    <div id="gear">N</div>
+  </div>
+  <div>
+    <div class="label">المحرك</div>
+    <div id="rpmBar"><div id="rpmFill"></div></div>
+  </div>
+</div>
+
+<div id="speedLimit" class="panel">المسافة: <span id="dist">0</span> م</div>
+
+<div id="help" class="panel">
+  <b>التحكم</b><br>
+  W / ↑ : تسارع<br>
+  S / ↓ : فرامل ورجوع للخلف<br>
+  A / D أو ← / → : توجيه<br>
+  Space : فرامل يد<br>
+  N : ليل / نهار<br>
+  R : إعادة السيارة للبداية<br>
+  <span style="opacity:.6">أول ضغطة على مفتاح تشغّل صوت المحرك</span>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function () {
+  // ---------- Renderer / scene ----------
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.shadowMap.enabled = true;
+  document.body.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 2000);
+
+  const sun = new THREE.DirectionalLight(0xffffff, 1.0);
+  sun.position.set(120, 200, 80);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.camera.left = -120; sun.shadow.camera.right = 120;
+  sun.shadow.camera.top = 120; sun.shadow.camera.bottom = -120;
+  sun.shadow.camera.far = 600;
+  scene.add(sun);
+  const ambient = new THREE.AmbientLight(0x667788, 0.6);
+  scene.add(ambient);
+
+  // ---------- Terrain ----------
+  // Height function: gentle hills, flat around spawn point
+  function rawH(x, z) {
+    return 6 * Math.sin(x * 0.008) * Math.cos(z * 0.011)
+         + 3 * Math.sin(x * 0.023 + z * 0.017)
+         + 1.5 * Math.cos(z * 0.05);
+  }
+  function H(x, z) {
+    const d = Math.hypot(x, z);
+    const k = Math.min(1, Math.max(0, (d - 30) / 70));
+    return rawH(x, z) * k;
+  }
+
+  const groundGeo = new THREE.PlaneGeometry(2400, 2400, 240, 240);
+  const gp = groundGeo.attributes.position;
+  for (let i = 0; i < gp.count; i++) {
+    const x = gp.getX(i);
+    const zz = -gp.getY(i);
+    gp.setXYZ(i, x, H(x, zz), zz);
+  }
+  groundGeo.computeVertexNormals();
+  // rotate so plane lies flat: we already set Y as height and Z as depth
+  groundGeo.rotateX(0); // no-op, kept for clarity
+  const ground = new THREE.Mesh(groundGeo, new THREE.MeshLambertMaterial({ color: 0x4f7d3a }));
+  ground.receiveShadow = true;
+  scene.add(ground);
+
+  // Road loop (visual strip near spawn)
+  const roadMat = new THREE.MeshLambertMaterial({ color: 0x2b2b2e });
+  const road = new THREE.Mesh(new THREE.PlaneGeometry(14, 900), roadMat);
+  road.rotation.x = -Math.PI / 2;
+  road.position.set(0, 0.05, -300);
+  road.receiveShadow = true;
+  scene.add(road);
+
+  // ---------- Buildings (colliders) ----------
+  const colliders = [];
+  const boxMat = (c) => new THREE.MeshLambertMaterial({ color: c });
+  let seed = 7;
+  function rnd() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
+  for (let i = 0; i < 70; i++) {
+    const x = (rnd() - 0.5) * 1200;
+    const z = (rnd() - 0.5) * 1200;
+    if (Math.hypot(x, z) < 35 || Math.abs(x) < 12) continue; // keep the road clear
+    const w = 6 + rnd() * 12, d = 6 + rnd() * 12, h = 6 + rnd() * 28;
+    const col = new THREE.Color().setHSL(0.08 + rnd() * 0.1, 0.1, 0.45 + rnd() * 0.25);
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), boxMat(col));
+    m.position.set(x, H(x, z) + h / 2, z);
+    m.castShadow = true; m.receiveShadow = true;
+    scene.add(m);
+    colliders.push({ minX: x - w / 2, maxX: x + w / 2, minZ: z - d / 2, maxZ: z + d / 2 });
+  }
+
+  // Trees (simple cones on trunks)
+  for (let i = 0; i < 160; i++) {
+    const x = (rnd() - 0.5) * 1400, z = (rnd() - 0.5) * 1400;
+    if (Math.hypot(x, z) < 40 || Math.abs(x) < 10) continue;
+    const g = new THREE.Group();
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.5, 3, 6), boxMat(0x5a3b1e));
+    trunk.position.y = 1.5;
+    const top = new THREE.Mesh(new THREE.ConeGeometry(2.6, 6, 7), boxMat(0x1f5b2a));
+    top.position.y = 5.5;
+    top.castShadow = true;
+    g.add(trunk, top);
+    g.position.set(x, H(x, z), z);
+    scene.add(g);
+  }
+
+  // ---------- Car ----------
+  const car = new THREE.Group();
+  car.rotation.order = 'YXZ';
+  scene.add(car);
+
+  const bodyMat = new THREE.MeshPhongMaterial({ color: 0xc1121f, shininess: 90, specular: 0x555555 });
+  const glassMat = new THREE.MeshPhongMaterial({ color: 0x0b1620, shininess: 120 });
+  const tireMat = new THREE.MeshLambertMaterial({ color: 0x151515 });
+  const rimMat = new THREE.MeshLambertMaterial({ color: 0xbbbbbb });
+
+  const lower = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.6, 4.2), bodyMat);
+  lower.position.y = 0.8; lower.castShadow = true;
+  car.add(lower);
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.6, 2.2), glassMat);
+  cabin.position.set(0, 1.4, -0.2); cabin.castShadow = true;
+  car.add(cabin);
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.12, 2.1), bodyMat);
+  roof.position.set(0, 1.8, -0.2);
+  car.add(roof);
+
+  // Headlights & taillights
+  const hlMat = new THREE.MeshBasicMaterial({ color: 0xfff3c4 });
+  const tlMat = new THREE.MeshBasicMaterial({ color: 0xff2200 });
+  [-0.6, 0.6].forEach(x => {
+    const h = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.18, 0.05), hlMat);
+    h.position.set(x, 0.9, 2.11); car.add(h);
+    const t = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.18, 0.05), tlMat);
+    t.position.set(x, 0.9, -2.11); car.add(t);
+  });
+
+  // Wheels: geometry baked so axle is along X
+  const wheelGeo = new THREE.CylinderGeometry(0.45, 0.45, 0.35, 16);
+  wheelGeo.rotateZ(Math.PI / 2);
+  const rimGeo = new THREE.CylinderGeometry(0.26, 0.26, 0.37, 10);
+  rimGeo.rotateZ(Math.PI / 2);
+
+  const wheels = [];
+  const frontSteer = [];
+  const wheelPos = [
+    { x: -0.95, z: 1.35, front: true },
+    { x:  0.95, z: 1.35, front: true },
+    { x: -0.95, z: -1.35, front: false },
+    { x:  0.95, z: -1.35, front: false },
+  ];
+  wheelPos.forEach(p => {
+    const pivot = new THREE.Group();
+    pivot.position.set(p.x, 0.45, p.z);
+    const tire = new THREE.Mesh(wheelGeo, tireMat);
+    tire.castShadow = true;
+    const rim = new THREE.Mesh(rimGeo, rimMat);
+    pivot.add(tire, rim);
+    if (p.front) {
+      const steerGroup = new THREE.Group();
+      steerGroup.position.copy(pivot.position);
+      pivot.position.set(0, 0, 0);
+      steerGroup.add(pivot);
+      car.add(steerGroup);
+      frontSteer.push(steerGroup);
+      wheels.push(pivot);
+    } else {
+      car.add(pivot);
+      wheels.push(pivot);
+    }
+  });
+
+  // ---------- Physics state ----------
+  const MAX_V = 55;          // m/s ≈ 198 km/h
+  const state = { x: 0, z: 0, heading: 0, v: 0, steer: 0, spin: 0, dist: 0 };
+  const keys = {};
+  let night = false;
+
+  // Sky
+  const DAY = { bg: 0x9fd3ff, fog: 0x9fd3ff, sun: 1.0, amb: 0.6 };
+  const NIGHT = { bg: 0x05070d, fog: 0x05070d, sun: 0.08, amb: 0.18 };
+  function applySky() {
+    const s = night ? NIGHT : DAY;
+    scene.background = new THREE.Color(s.bg);
+    scene.fog = new THREE.Fog(s.fog, 120, 700);
+    sun.intensity = s.sun;
+    ambient.intensity = s.amb;
+    sunMesh.visible = !night;
+  }
+  const sunMesh = new THREE.Mesh(new THREE.SphereGeometry(10, 16, 12), new THREE.MeshBasicMaterial({ color: 0xfff1b5 }));
+  scene.add(sunMesh);
+  applySky();
+
+  // ---------- Audio (simple engine) ----------
+  let audioCtx = null, osc = null, gainNode = null;
+  function startAudio() {
+    if (audioCtx) return;
+    try {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      osc = audioCtx.createOscillator();
+      osc.type = 'sawtooth';
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = 'lowpass'; filter.frequency.value = 700;
+      gainNode = audioCtx.createGain();
+      gainNode.gain.value = 0.0;
+      osc.connect(filter); filter.connect(gainNode); gainNode.connect(audioCtx.destination);
+      osc.start();
+    } catch (e) { audioCtx = null; }
+  }
+
+  // ---------- Input ----------
+  const blockKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'];
+  window.addEventListener('keydown', e => {
+    if (blockKeys.includes(e.code)) e.preventDefault();
+    keys[e.code] = true;
+    startAudio();
+    if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+    if (e.code === 'KeyN') { night = !night; applySky(); }
+    if (e.code === 'KeyR') { resetCar(); }
+  });
+  window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+  function resetCar() {
+    state.x = 0; state.z = 0; state.heading = 0; state.v = 0; state.steer = 0; state.dist = 0;
+  }
+
+  // ---------- Update ----------
+  function isDown(...codes) { return codes.some(c => keys[c]); }
+
+  function collide() {
+    const pad = 1.4;
+    for (const b of colliders) {
+      if (state.x > b.minX - pad && state.x < b.maxX + pad &&
+          state.z > b.minZ - pad && state.z < b.maxZ + pad) {
+        const dxMin = state.x - (b.minX - pad), dxMax = (b.maxX + pad) - state.x;
+        const dzMin = state.z - (b.minZ - pad), dzMax = (b.maxZ + pad) - state.z;
+        const m = Math.min(dxMin, dxMax, dzMin, dzMax);
+        if (m === dxMin) state.x = b.minX - pad;
+        else if (m === dxMax) state.x = b.maxX + pad;
+        else if (m === dzMin) state.z = b.minZ - pad;
+        else state.z = b.maxZ + pad;
+        state.v *= -0.25; // bounce a little
+      }
+    }
+  }
+
+  function update(dt) {
+    const throttle = isDown('KeyW', 'ArrowUp');
+    const brake = isDown('KeyS', 'ArrowDown');
+    const hand = isDown('Space');
+    const left = isDown('KeyA', 'ArrowLeft');
+    const right = isDown('KeyD', 'ArrowRight');
+
+    // Steering input smoothing
+    const steerIn = (left ? 1 : 0) - (right ? 1 : 0);
+    state.steer += (steerIn - state.steer) * Math.min(1, dt * 7);
+
+    // Longitudinal forces
+    const v = state.v;
+    if (throttle) {
+      state.v += 13 * (1 - Math.max(0, v) / MAX_V) * dt * (v < 0 ? 2 : 1);
+    }
+    if (brake) {
+      if (v > 0.5) state.v -= 28 * dt;
+      else if (v > -12) state.v -= 7 * dt;
+    }
+    if (hand) state.v *= Math.max(0, 1 - 1.6 * dt);
+    if (!throttle && !brake) {
+      state.v -= state.v * 0.06 * dt;     // engine braking
+    }
+    state.v -= state.v * 0.006 * Math.abs(state.v) * dt; // air drag
+    state.v = Math.max(-12, Math.min(MAX_V, state.v));
+
+    // Steering: turn rate depends on speed (less at high speed, none when stopped)
+    const absV = Math.abs(state.v);
+    const speedFactor = Math.min(1, absV / 6) * (1 - 0.45 * Math.min(1, absV / MAX_V));
+    const dir = state.v >= 0 ? 1 : -1;
+    const turn = state.steer * 1.35 * speedFactor * dir * (hand ? 1.5 : 1);
+    state.heading += turn * dt;
+
+    // Integrate position
+    const dx = Math.sin(state.heading) * state.v * dt;
+    const dz = Math.cos(state.heading) * state.v * dt;
+    state.x += dx; state.z += dz;
+    state.dist += Math.abs(state.v) * dt;
+
+    collide();
+
+    // Wheel spin
+    state.spin += state.v * dt / 0.45;
+
+    // Car placement and pitch from terrain
+    const hgt = H(state.x, state.z);
+    const sh = Math.sin(state.heading), ch = Math.cos(state.heading);
+    const hf = H(state.x + sh * 2, state.z + ch * 2);
+    const hb = H(state.x - sh * 2, state.z - ch * 2);
+    const pitch = Math.atan2(hf - hb, 4);
+    car.position.set(state.x, hgt, state.z);
+    car.rotation.set(-pitch, state.heading, 0);
+
+    frontSteer.forEach(g => { g.rotation.y = state.steer * 0.5; });
+    wheels.forEach(w => { w.children.forEach(c => { c.rotation.x = state.spin; }); });
+  }
+
+  // ---------- Camera ----------
+  const camTarget = new THREE.Vector3();
+  function updateCamera(dt) {
+    const sh = Math.sin(state.heading), ch = Math.cos(state.heading);
+    const desired = new THREE.Vector3(
+      state.x - sh * 9, car.position.y + 3.6, state.z - ch * 9
+    );
+    camera.position.lerp(desired, 1 - Math.exp(-dt * 6));
+    camTarget.set(state.x, car.position.y + 1.2, state.z);
+    camera.lookAt(camTarget);
+    sunMesh.position.set(camera.position.x + 200, 200, camera.position.z + 120);
+    sun.position.set(camera.position.x + 120, 200, camera.position.z + 80);
+    sun.target.position.set(state.x, 0, state.z);
+    sun.target.updateMatrixWorld();
+  }
+  scene.add(sun.target);
+
+  // ---------- HUD ----------
+  const elSpeed = document.getElementById('speed');
+  const elGear = document.getElementById('gear');
+  const elRpm = document.getElementById('rpmFill');
+  const elDist = document.getElementById('dist');
+
+  function updateHUD() {
+    const kmh = Math.abs(state.v) * 3.6;
+    elSpeed.textContent = Math.round(kmh);
+    elDist.textContent = Math.round(state.dist);
+
+    let gear;
+    if (state.v < -0.3) gear = 'R';
+    else if (Math.abs(state.v) < 0.3) gear = 'N';
+    else gear = Math.min(6, 1 + Math.floor(kmh / 35)).toString();
+    elGear.textContent = gear;
+
+    const gearFrac = (kmh % 35) / 35;
+    const rpmFrac = gear === 'N' || gear === 'R' ? 0.1 : 0.15 + gearFrac * 0.85;
+    elRpm.style.width = Math.round(rpmFrac * 100) + '%';
+
+    if (audioCtx && osc && gainNode) {
+      const thr = (keys['KeyW'] || keys['ArrowUp']) ? 1 : 0.35;
+      osc.frequency.setTargetAtTime(45 + rpmFrac * 160 + thr * 30, audioCtx.currentTime, 0.05);
+      gainNode.gain.setTargetAtTime(0.02 + 0.05 * thr * (0.4 + rpmFrac), audioCtx.currentTime, 0.05);
+    }
+  }
+
+  // ---------- Loop ----------
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    update(dt);
+    updateCamera(dt);
+    updateHUD();
+    renderer.render(scene, camera);
+    requestAnimationFrame(frame);
+  }
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  // Initial placement
+  camera.position.set(-9, 4, -9);
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
