@@ -16,7 +16,11 @@ public static class CIProjectBootstrap
 
     private static void EnsureProjectReady()
     {
-        if (EditorApplication.isCompiling || EditorApplication.isUpdating) return;
+        if (EditorApplication.isCompiling || EditorApplication.isUpdating)
+        {
+            EditorApplication.delayCall += EnsureProjectReady;
+            return;
+        }
 
         if (!File.Exists(MainScenePath))
         {
